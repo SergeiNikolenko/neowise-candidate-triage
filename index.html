@@ -5,31 +5,115 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Входящие заявки</title>
   <style>
-    body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
-    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
-    button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    body { max-width: 44rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; color: #111827; }
+    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .6rem; font: inherit; }
+    button { padding: .45rem .9rem; font: inherit; cursor: pointer; }
+    .panel { margin-top: 1.25rem; padding: 1rem; border: 1px solid #d1d5db; border-radius: .5rem; }
+    .status { font-weight: 600; margin: 0 0 .5rem; }
+    .status.manual { color: #b45309; }
+    .status.error { color: #b91c1c; }
+    .status.ready { color: #166534; }
+    .field-label { font-size: .85rem; color: #4b5563; margin: .75rem 0 .2rem; }
+    .draft { white-space: pre-wrap; margin: 0; background: #f9fafb; padding: .75rem; border-radius: .35rem; min-height: 1.5rem; }
+    [hidden] { display: none; }
   </style>
 </head>
 <body>
   <h1>Входящие заявки</h1>
-  <form>
+  <form id="triage-form">
     <label for="message">Текст заявки</label>
-    <textarea id="message" rows="4"></textarea>
+    <textarea id="message" rows="4" placeholder="Введите обращение клиента..."></textarea>
     <button type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+
+  <section id="result" class="panel" aria-live="polite" hidden>
+    <p id="status" class="status"></p>
+    <div id="ready-view" hidden>
+      <p class="field-label">Тема</p>
+      <p id="topic"></p>
+      <p class="field-label">Черновик ответа</p>
+      <pre id="draft" class="draft"></pre>
+    </div>
+  </section>
+
   <script type="module">
-    const form = document.querySelector("form");
-    const result = document.querySelector("#result");
+    const TOPIC_LABELS = {
+      delivery: "Доставка (delivery)",
+      pricing: "Стоимость (pricing)",
+      other: "Другое (other)",
+    };
+
+    const form = document.querySelector("#triage-form");
+    const messageEl = document.querySelector("#message");
+    const resultPanel = document.querySelector("#result");
+    const statusEl = document.querySelector("#status");
+    const readyView = document.querySelector("#ready-view");
+    const topicEl = document.querySelector("#topic");
+    const draftEl = document.querySelector("#draft");
+
+    let activeController = null;
+    let latestRequestId = 0;
+
+    function clearDraftView() {
+      topicEl.textContent = "";
+      draftEl.textContent = "";
+      readyView.hidden = true;
+    }
+
+    function showNotice(text, kind) {
+      resultPanel.hidden = false;
+      clearDraftView();
+      statusEl.textContent = text;
+      statusEl.className = "status " + kind;
+    }
+
+    function showReady(topic, draft) {
+      resultPanel.hidden = false;
+      statusEl.textContent = "Заявка разобрана автоматически. Проверьте черновик перед отправкой клиенту.";
+      statusEl.className = "status ready";
+      topicEl.textContent = TOPIC_LABELS[topic] || topic;
+      draftEl.textContent = draft;
+      readyView.hidden = false;
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      const text = messageEl.value;
+      if (text.trim().length === 0) {
+        showNotice("Введите текст заявки перед разбором.", "error");
+        return;
+      }
+
+      if (activeController) activeController.abort();
+      activeController = new AbortController();
+      const requestId = ++latestRequestId;
+
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal: activeController.signal,
+        });
+
+        const data = await reply.json().catch(() => null);
+        if (requestId !== latestRequestId) return;
+
+        if (reply.status === 400 || data?.status === "invalid_input") {
+          showNotice("Некорректный ввод: введите непустой текст заявки.", "error");
+          return;
+        }
+
+        if (reply.ok && data?.status === "ready" && typeof data.topic === "string" && typeof data.draft === "string" && data.draft.trim()) {
+          showReady(data.topic, data.draft);
+          return;
+        }
+
+        showNotice("Нужен ручной разбор: AI-помощник не смог подготовить корректный черновик. Разберите заявку вручную.", "manual");
+      } catch (err) {
+        if (err?.name === "AbortError" || requestId !== latestRequestId) return;
+        showNotice("Нужен ручной разбор: не удалось получить ответ от сервиса. Разберите заявку вручную.", "manual");
+      }
     });
   </script>
 </body>
